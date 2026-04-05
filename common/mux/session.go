@@ -13,7 +13,6 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/signal/done"
-	"github.com/xtls/xray-core/transport/pipe"
 )
 
 type SessionManager struct {
@@ -184,11 +183,20 @@ func (s *Session) Close(locked bool) error {
 		common.Close(s.output)
 	} else {
 		// Stop existing handle(), then trigger writer.Close().
-		// Note that s.output may be dispatcher.SizeStatWriter.
-		s.input.(*pipe.Reader).ReturnAnError(io.EOF)
-		runtime.Gosched()
-		// If the error set by ReturnAnError still exists, clear it.
-		s.input.(*pipe.Reader).Recover()
+		// s.input may be *pipe.Reader directly, or a stats wrapper that
+		// implements pipeController (e.g. panel backends that wrap the
+		// link for per-user traffic counting).
+		type pipeController interface {
+			ReturnAnError(error)
+			Recover()
+		}
+		if ctrl, ok := s.input.(pipeController); ok {
+			ctrl.ReturnAnError(io.EOF)
+			runtime.Gosched()
+			ctrl.Recover()
+		} else {
+			common.Interrupt(s.input)
+		}
 		XUDPManager.Lock()
 		if s.XUDP.Status == Active {
 			s.XUDP.Expire = time.Now().Add(time.Minute)
